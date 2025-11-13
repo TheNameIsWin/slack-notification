@@ -1,0 +1,71 @@
+name: Slack Notification Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: 'Environment to deploy'
+        required: true
+        type: choice
+        options:
+          - dev
+          - staging
+          - production
+        default: 'staging'
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch Latest Merged PR
+        id: fetch-pr
+        run: |
+          BRANCH="${{ github.ref_name }}"
+          PR_NUMBER=$(gh pr list --head="$BRANCH" --state=merged --limit=1 --json number -q '.[0].number' || echo "0")
+          echo "pr_number=$PR_NUMBER" >> $GITHUB_OUTPUT
+        shell: bash
+
+      - name: Extract PR Details & Type
+        id: pr-details
+        if: steps.fetch-pr.outputs.pr_number != '0'
+        run: |
+          PR_NUMBER="${{ steps.fetch-pr.outputs.pr_number }}"
+          TITLE=$(gh pr view "$PR_NUMBER" --json title -q '.title')
+          BODY=$(gh pr view "$PR_NUMBER" --json body -q '.body // empty')
+          BODY_SNIPPET=$(echo "$BODY" | head -c 200)
+          if [[ $TITLE == *"feat:"* ]]; then
+            TYPE="Feat"
+          elif [[ $TITLE == *"fix:"* ]]; then
+            TYPE="Fix"
+          else
+            TYPE="Other"
+          fi
+          echo "title=$TITLE" >> $GITHUB_OUTPUT
+          echo "body_snippet<<EOF" >> $GITHUB_OUTPUT
+          echo "$BODY_SNIPPET" >> $GITHUB_OUTPUT
+          echo "EOF" >> $GITHUB_OUTPUT
+          echo "type=$TYPE" >> $GITHUB_OUTPUT
+        shell: bash
+
+      - name: Notify Slack - Success
+        if: always()
+        env:
+          TARGET_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          DEPLOYMENT_DATE=$(date '+%d-%b-%Y %H:%M:%S')
+          if [ "${{ steps.fetch-pr.outputs.pr_number }}" != "0" ]; then
+            PR_TITLE="${{ steps.pr-details.outputs.title }}"
+            PR_TYPE="${{ steps.pr-details.outputs.type }}"
+            PR_SNIPPET="${{ steps.pr-details.outputs.body_snippet }}"
+            PR_LINK="<$$ {{ github.server_url }}/ $${{ github.repository }}/pull/$$ {{ steps.fetch-pr.outputs.pr_number }}|View PR # $${{ steps.fetch-pr.outputs.pr_number }}>"
+          else
+            PR_TITLE="No Recent PR"
+            PR_TYPE="N/A"
+            PR_SNIPPET="Direct test deploy"
+            PR_LINK="N/A"
+          fi
+          curl -X POST -H 'Content-type: application/json' \
+          --data '{
+            "text": "*Test Deployment Successful!*\n\n*Environment:* '"$TARGET_ENVIRONMENT"'\n*Source Branch:* ${{ github.ref_name }}\n*PR Title:* '"$PR_TITLE"'\n*Type:* '"$PR_TYPE"'\n*PR Description Snippet:*\n```\n'"$PR_SNIPPET"'\n```\n'"$PR_LINK"'\n\nDeployed at: '"$DEPLOYMENT_DATE"'\nGitHub Actions: <${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}|View Details>"
+          }' \
+          ${{ secrets.SLACK_WEBHOOK_URL }}
